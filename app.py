@@ -75,8 +75,9 @@ def resolve(page_url: str):
             payload = {"ad_form_data": ad_form_data} if ad_form_data else {}
             try:
                 r = s.post(
-                    post_url, data=payload,
-                    headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json",
+                    post_url, data=payload if payload else "",
+                    headers={"Content-Type": "application/x-www-form-urlencoded",
+                             "X-Requested-With": "XMLHttpRequest", "Accept": "application/json",
                              "Origin": origin, "Referer": get_resp.url},
                     timeout=30, allow_redirects=False)
                 r.raise_for_status()
