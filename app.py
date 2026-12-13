@@ -197,6 +197,50 @@ def solve_browser(ez_url: str):
             yield kind, msg
 
 
+
+def browser_healthy() -> bool:
+    """Cek apakah browser service tahap 2 (worker5) aktif dan sehat."""
+    if not BROWSER_URL:
+        return False
+    try:
+        r = requests.get(f"{BROWSER_URL}/health", timeout=4)
+        return r.status_code == 200 and bool(r.json().get("ok"))
+    except Exception:
+        return False
+
+
+def steps_combined(page_url: str):
+    """Tahap 1 (shortlink -> ez4short) + Tahap 2 (ez4short -> tujuan akhir jika browser service sehat)."""
+    ez_url = None
+    for kind, msg in steps_combined(page_url):
+        if kind == "found":
+            ez_url = msg
+            break
+        if kind == "end":
+            yield "end", None
+            return
+        yield kind, msg
+    if not ez_url:
+        yield "end", None
+        return
+    if not browser_healthy():
+        yield "info", "Browser service tahap 2 tidak aktif, langsung mengalihkan ke ez4short…"
+        yield "found", ez_url
+        yield "end", None
+        return
+    yield "ok", "Browser service tahap 2 aktif, melanjutkan proses…"
+    final_url = None
+    try:
+        for kind, msg in solve_browser(ez_url):
+            if kind == "found":
+                final_url = msg
+                break
+            yield kind, msg
+    except Exception as err:
+        yield "warn", f"Tahap 2 gagal ({err}), fallback ke ez4short…"
+    yield "found", final_url or ez_url
+    yield "end", None
+
 def resolve(page_url: str):
     """Versi non-streaming: return (log_lines, redirect_url|None)."""
     log, target = [], None
@@ -216,7 +260,7 @@ def _stream_page(url: str, value: str, runner=None, auto_redirect=True):
            '<pre id="lg">')
     target = None
     try:
-        for kind, msg in (runner or steps)(url):
+        for kind, msg in (runner or steps_combined)(url):
             if kind == "found":
                 target = msg
                 continue
