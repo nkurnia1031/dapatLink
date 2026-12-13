@@ -147,4 +147,4 @@ def test_ez4short_direct_uses_browser(client, monkeypatch):
     body = r.get_data(as_text=True)
     assert r.status_code == 200
     assert "Membuka di browser" in body
-    assert 'location.replace("https://tujuan-akhir.example/file")' in body
+    assert "https://tujuan-akhir.example/file" in body and "location.replace" not in body

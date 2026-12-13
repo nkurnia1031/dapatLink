@@ -208,7 +208,7 @@ def resolve(page_url: str):
     return log, target
 
 
-def _stream_page(url: str, value: str, runner=None):
+def _stream_page(url: str, value: str, runner=None, auto_redirect=True):
     t0 = time.monotonic()
     head, tail = PAGE.split("{body}")
     yield head.format(value=value) + "<!-- " + " " * 1024 + " -->"
@@ -229,10 +229,14 @@ def _stream_page(url: str, value: str, runner=None):
     yield "</pre>"
     if target:
         safe = html.escape(target, quote=True)
-        yield (f'<p id="st" class="ok">Ditemukan! Mengalihkan ke <a href="{safe}">{safe}</a>…</p>'
-               f'<script>document.getElementById("run").style.display="none";'
-               f'location.replace({json.dumps(target).replace("</", "<\\/")});</script>'
-               f'<noscript><meta http-equiv="refresh" content="0;url={safe}"></noscript>')
+        if auto_redirect:
+            yield (f'<p id="st" class="ok">Ditemukan! Mengalihkan ke <a href="{safe}">{safe}</a>…</p>'
+                   f'<script>document.getElementById("run").style.display="none";'
+                   f'location.replace({json.dumps(target).replace("</", "<\\/")});</script>'
+                   f'<noscript><meta http-equiv="refresh" content="0;url={safe}"></noscript>')
+        else:
+            yield (f'<script>document.getElementById("run").style.display="none";</script>'
+                   f'<p id="st" class="ok">Selesai! Link tujuan: <a href="{safe}" target="_blank" rel="noopener">{safe}</a></p>')
     else:
         yield ('<script>document.getElementById("run").style.display="none"</script>')
         yield (f'<p id="st" class="err">Selesai ({time.monotonic() - t0:.1f} detik): '
@@ -297,7 +301,7 @@ def ez4short_page():
         return Response(PAGE.format(value=value, body=body), status=400, mimetype="text/html")
     if not BROWSER_URL:
         return Response(PAGE.format(value=value, body="<p>Browser service belum dikonfigurasi.</p>"), status=503, mimetype="text/html")
-    resp = Response(stream_with_context(_stream_page(url, value, runner=solve_browser)), mimetype="text/html")
+    resp = Response(stream_with_context(_stream_page(url, value, runner=solve_browser, auto_redirect=False)), mimetype="text/html")
     resp.headers["X-Accel-Buffering"] = "no"
     resp.headers["Cache-Control"] = "no-store"
     return resp

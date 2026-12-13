@@ -56,15 +56,21 @@ async def _solve_async(start_url: str, emit):
                     emit("info", f"Tahap 4: {page.url}, menunggu tombol .get-link…")
                     try:
                         await page.wait_for_selector(".get-link", state="attached", timeout=30000)
-                        await asyncio.sleep(3)
-                        href = await page.evaluate("""() => {
-                            const el = document.querySelector('.btn.btn-success.btn-lg.get-link') || document.querySelector('.get-link');
-                            return el ? (el.href || el.getAttribute('href') || '') : '';
-                        }""")
-                        if href and href.startswith("http"):
-                            emit("ok", f"Link tujuan ditemukan dari href: {href}")
-                            emit("found", href)
-                            return
+                        emit("info", "Menunggu countdown tombol .get-link selesai…")
+                        href = ""
+                        for _ in range(25):
+                            href = await page.evaluate("""() => {
+                                const el = document.querySelector('.btn.btn-success.btn-lg.get-link') || document.querySelector('.get-link');
+                                if (!el) return '';
+                                const raw = (el.getAttribute('href') || '').trim();
+                                if (!raw || raw === '#' || raw.toLowerCase().startsWith('javascript:')) return '';
+                                return el.href || raw;
+                            }""")
+                            if href and href.startswith("http") and "ez4short.com" not in href:
+                                emit("ok", f"Link tujuan ditemukan dari href: {href}")
+                                emit("found", href)
+                                return
+                            await asyncio.sleep(1)
                         emit("ok", "Klik .get-link via JS…")
                         before_pages = len(ctx.pages)
                         url_before = page.url
