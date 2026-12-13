@@ -6,7 +6,10 @@ Web kecil (Flask) untuk menelusuri short-link `vuotlink.im`.
 
 - Maksimal 10 percobaan; semua hasil ditampilkan sebagai HTML.
 - Jika ditemukan URL ber-host `ez4short.com` / `*.ez4short.com`, langsung redirect (302).
-- Input dibatasi ke host `vuotlink.im` (mencegah SSRF); redirect hanya ke ez4short.
+- Semua host eksternal diizinkan; alamat internal (localhost, IP privat/link-local, port selain 80/443, `.local`, dst) diblok, termasuk di tiap redirect.
+- Redirect hanya ke ez4short. Service dijalankan lewat `torsocks`.
+- Bookmarklet: buka `/bookmarklet` lalu seret tombolnya ke bookmark bar (isi di `bookmarklet.js`).
+- CI/CD: `.github/workflows/ci-cd.yml` (test pytest -> deploy SSH ke worker1 pada push ke `main`).
 
 ## Jalankan
 

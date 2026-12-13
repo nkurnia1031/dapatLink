@@ -4,6 +4,8 @@ Menjalankan loop request (maks MAX_ATTEMPTS). Semua hasil ditampilkan sebagai HT
 tetapi jika ditemukan URL dengan host ez4short.com / *.ez4short.com langsung redirect.
 """
 import html
+import ipaddress
+import socket
 from urllib.parse import parse_qs, unquote, urljoin, urlparse, quote
 
 import requests
@@ -11,7 +13,8 @@ from bs4 import BeautifulSoup
 from flask import Flask, redirect, request, Response
 
 MAX_ATTEMPTS = 10
-ALLOWED_INPUT_HOSTS = {"vuotlink.im", "www.vuotlink.im"}
+ALLOWED_PORTS = {None, 80, 443}
+BLOCKED_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".onion")
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 app = Flask(__name__)
@@ -36,9 +39,44 @@ def extract_ad_form_data(page: str):
     return str(inp["value"]) if inp and inp.get("value") else None
 
 
+def _ip_is_internal(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return True
+    if getattr(a, "ipv4_mapped", None):
+        a = a.ipv4_mapped
+    return (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast
+            or a.is_reserved or a.is_unspecified or not a.is_global)
+
+
+def is_internal_host(host: str) -> bool:
+    """True jika host menunjuk ke alamat internal/lokal (atau tidak bisa diverifikasi)."""
+    host = (host or "").strip("[]").lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(BLOCKED_SUFFIXES) or "." not in host and ":" not in host:
+        return True
+    try:
+        ipaddress.ip_address(host.split("%")[0])
+        return _ip_is_internal(host)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return True
+    return not infos or any(_ip_is_internal(i[4][0]) for i in infos)
+
+
 def allowed(url: str) -> bool:
-    p = urlparse(url)
-    return p.scheme in ("http", "https") and (p.hostname or "") in ALLOWED_INPUT_HOSTS
+    """Semua host eksternal boleh; internal (localhost, IP privat, dsb) ditolak."""
+    try:
+        p = urlparse(url)
+        port = p.port
+    except ValueError:
+        return False
+    if p.scheme not in ("http", "https") or port not in ALLOWED_PORTS or p.username or p.password:
+        return False
+    return not is_internal_host(p.hostname or "")
 
 
 def safe_get(session, url, max_redirects=5):
@@ -123,7 +161,7 @@ def index():
         return PAGE.format(value="", body="")
     value = html.escape(url, quote=True)
     if not allowed(url):
-        body = "<p>URL harus dari <code>vuotlink.im</code> (http/https).</p>"
+        body = "<p>URL tidak valid atau menuju alamat internal (hanya http/https ke host eksternal, port 80/443).</p>"
         return Response(PAGE.format(value=value, body=body), status=400, mimetype="text/html")
     try:
         log, target = resolve(url)
@@ -135,6 +173,19 @@ def index():
     lines = "\n".join(html.escape(x) for x in log)
     body = f"<p>Tidak ditemukan link ez4short setelah {MAX_ATTEMPTS} percobaan.</p><pre>{lines}</pre>"
     return PAGE.format(value=value, body=body)
+
+
+BOOKMARKLET = ("javascript:(function(){location.href='https://getlink.naufix.space/?url='"
+               "+encodeURIComponent(location.href);})();")
+
+
+@app.get("/bookmarklet")
+def bookmarklet():
+    body = (f'<p>Seret tombol ini ke bookmark bar:</p><p><a href="{html.escape(BOOKMARKLET, quote=True)}" '
+            'style="padding:.5rem 1rem;background:#2563eb;color:#fff;border-radius:6px;text-decoration:none">'
+            'getlink</a></p><p>Lalu klik di halaman yang ingin diproses.</p>'
+            f'<pre>{html.escape(BOOKMARKLET)}</pre>')
+    return PAGE.format(value="", body=body)
 
 
 if __name__ == "__main__":
