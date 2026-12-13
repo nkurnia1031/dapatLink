@@ -9,6 +9,8 @@ from playwright.async_api import async_playwright
 app = Flask(__name__)
 TOKEN = os.environ.get("BROWSER_TOKEN", "")
 BRAVE_PATH = "/usr/bin/brave-browser"
+MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "2"))
+BROWSER_SEM = threading.Semaphore(MAX_CONCURRENT)
 
 
 async def _solve_async(start_url: str, emit):
@@ -132,11 +134,17 @@ def solve():
             q.put((kind, msg))
 
         def runner():
+            acquired = BROWSER_SEM.acquire(blocking=False)
+            if not acquired:
+                q_emit("info", f"Antrean penuh (maks {MAX_CONCURRENT} proses browser bersamaan). Menunggu giliran…")
+                BROWSER_SEM.acquire()
+                q_emit("ok", "Giliran didapat, memulai browser…")
             try:
                 asyncio.run(_solve_async(url, q_emit))
             except Exception as exc:
                 q.put(("error", f"Browser error: {exc}"))
             finally:
+                BROWSER_SEM.release()
                 q.put(("end", None))
 
         threading.Thread(target=runner, daemon=True).start()
