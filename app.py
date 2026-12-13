@@ -197,40 +197,10 @@ def solve_browser(ez_url: str):
             yield kind, msg
 
 
-def steps_all(page_url: str):
-    """Tahap 1 (vuotlink/shortlink) + Tahap 2 (ez4short via browser service jika aktif)."""
-    ez_url = page_url if is_ez4short(page_url) else None
-    if not ez_url:
-        for kind, msg in steps_all(page_url):
-            if kind == "found":
-                ez_url = msg
-                break
-            if kind == "end":
-                yield "end", None
-                return
-            yield kind, msg
-    if not ez_url:
-        yield "end", None
-        return
-    if not BROWSER_URL:
-        yield "found", ez_url
-        yield "end", None
-        return
-    try:
-        for kind, msg in solve_browser(ez_url):
-            if kind == "found":
-                yield "found", msg
-                yield "end", None
-                return
-            yield kind, msg
-    except Exception as err:
-        yield "error", f"Gagal menghubungi browser service: {err}"
-    yield "end", None
-
 def resolve(page_url: str):
     """Versi non-streaming: return (log_lines, redirect_url|None)."""
     log, target = [], None
-    for kind, msg in steps_all(page_url):
+    for kind, msg in steps(page_url):
         if kind == "found":
             target = msg
         elif kind != "end":
@@ -238,7 +208,7 @@ def resolve(page_url: str):
     return log, target
 
 
-def _stream_page(url: str, value: str):
+def _stream_page(url: str, value: str, runner=None):
     t0 = time.monotonic()
     head, tail = PAGE.split("{body}")
     yield head.format(value=value) + "<!-- " + " " * 1024 + " -->"
@@ -246,7 +216,7 @@ def _stream_page(url: str, value: str):
            '<pre id="lg">')
     target = None
     try:
-        for kind, msg in steps_all(url):
+        for kind, msg in (runner or steps)(url):
             if kind == "found":
                 target = msg
                 continue
@@ -313,6 +283,24 @@ def index():
 BOOKMARKLET = ("javascript:(function(){location.href='https://getlink.naufix.space/?url='"
                "+encodeURIComponent(location.href);})();")
 
+
+
+
+@app.get("/ez4short")
+def ez4short_page():
+    url = (request.args.get("url") or "").strip()
+    if not url:
+        return PAGE.format(value="", body="<p>Masukkan URL <code>ez4short.com</code> pada parameter <code>?url=</code>.</p>")
+    value = html.escape(url, quote=True)
+    if not allowed(url):
+        body = "<p>URL tidak valid atau menuju alamat internal.</p>"
+        return Response(PAGE.format(value=value, body=body), status=400, mimetype="text/html")
+    if not BROWSER_URL:
+        return Response(PAGE.format(value=value, body="<p>Browser service belum dikonfigurasi.</p>"), status=503, mimetype="text/html")
+    resp = Response(stream_with_context(_stream_page(url, value, runner=solve_browser)), mimetype="text/html")
+    resp.headers["X-Accel-Buffering"] = "no"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 @app.get("/bookmarklet")
 def bookmarklet():
