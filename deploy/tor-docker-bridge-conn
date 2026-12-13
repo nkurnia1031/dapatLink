@@ -1,0 +1,20 @@
+#!/bin/bash
+# Dipanggil socat (per koneksi) oleh tor-docker-bridge.service.
+# Pilih salah satu container Tor yang AKTIF (circuit established), lalu teruskan stdin/stdout
+# ke SOCKS 127.0.0.1:9050 di dalam network namespace container tersebut.
+# Kandidat: container berawalan "bot-tts-" (urutan acak = sebar beban),
+# bisa dioverride lewat env TOR_CANDIDATES="nama1 nama2".
+CANDS="${TOR_CANDIDATES:-$(docker ps --filter 'name=^bot-tts-' --format '{{.Names}}' | shuf)}"
+for c in $CANDS; do
+  pid=$(docker inspect -f '{{.State.Pid}}' "$c" 2>/dev/null) || continue
+  [ "${pid:-0}" -gt 0 ] || continue
+  # Tor siap bila control port menjawab circuit-established=1
+  if printf 'AUTHENTICATE ""\r\nGETINFO status/circuit-established\r\nQUIT\r\n' \
+       | timeout 3 nsenter -t "$pid" -n socat - TCP:127.0.0.1:9051 2>/dev/null \
+       | grep -q 'circuit-established=1'; then
+    exec nsenter -t "$pid" -n socat - TCP:127.0.0.1:9050
+  fi
+  logger -t tor-docker-bridge "skip $c: tor tidak aktif/belum siap"
+done
+logger -t tor-docker-bridge "TIDAK ADA tor aktif di: $CANDS"
+exit 1

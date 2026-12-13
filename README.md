@@ -9,6 +9,8 @@ Web kecil (Flask) untuk menelusuri short-link `vuotlink.im`.
 - Semua host eksternal diizinkan; alamat internal (localhost, IP privat/link-local, port selain 80/443, `.local`, dst) diblok, termasuk di tiap redirect.
 - Redirect hanya ke ez4short. Service dijalankan lewat `torsocks`.
 - Bookmarklet: buka `/bookmarklet` lalu seret tombolnya ke bookmark bar (isi di `bookmarklet.js`).
+- Jembatan Tor (`deploy/tor-docker-bridge-conn`): memilih container `bot-tts-*` dengan Tor aktif (circuit established), acak + failover.
+- Halaman browser menampilkan log proses secara langsung (streaming); klien non-browser (curl) tetap mendapat 302.
 - CI/CD: `.github/workflows/ci-cd.yml` (test pytest -> deploy SSH ke worker1 pada push ke `main`).
 
 ## Jalankan

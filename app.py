@@ -5,12 +5,14 @@ tetapi jika ditemukan URL dengan host ez4short.com / *.ez4short.com langsung red
 """
 import html
 import ipaddress
+import json
 import socket
+import time
 from urllib.parse import parse_qs, unquote, urljoin, urlparse, quote
 
 import requests
 from bs4 import BeautifulSoup
-from flask import Flask, redirect, request, Response
+from flask import Flask, redirect, request, Response, stream_with_context
 
 MAX_ATTEMPTS = 10
 ALLOWED_PORTS = {None, 80, 443}
@@ -93,23 +95,35 @@ def safe_get(session, url, max_redirects=5):
     raise ValueError("Terlalu banyak redirect")
 
 
-def resolve(page_url: str):
-    """Return (log_lines, redirect_url|None)."""
-    log = []
+def steps(page_url: str):
+    """Generator event proses. Yield (level, pesan); event akhir: ("found", url) atau ("end", None)."""
+    yield "info", "Memvalidasi URL…"
+    yield "info", ("Menghubungi situs tujuan lewat Tor. Langkah ini bisa memakan waktu "
+                   "10-60 detik, mohon tunggu…")
     with requests.Session() as s:
         s.headers.update(HEADERS)
         s.headers["Referer"] = page_url
-        get_resp = safe_get(s, page_url)
+        try:
+            get_resp = safe_get(s, page_url)
+        except Exception as err:
+            yield "error", f"Gagal membuka halaman awal: {err}"
+            yield "end", None
+            return
+        yield "ok", f"Halaman awal terbuka (HTTP {get_resp.status_code})"
         alias = extract_alias(get_resp.url) or extract_alias(page_url)
         if not alias:
-            raise ValueError("Alias tidak ditemukan dari URL.")
+            yield "error", "Alias tidak ditemukan dari URL."
+            yield "end", None
+            return
         ad_form_data = extract_ad_form_data(get_resp.text)
         u = urlparse(get_resp.url)
         origin = f"{u.scheme}://{u.netloc}"
         post_url = f"{origin}/links/gosl/?alias={quote(alias, safe='')}"
-        log.append(f"Alias: {alias}")
+        yield "ok", f"Alias: {alias}" + ("" if ad_form_data else " (ad_form_data tidak ditemukan)")
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            tag = f"Percobaan {attempt}/{MAX_ATTEMPTS}"
+            yield "info", f"{tag}: mengirim permintaan…"
             payload = {"ad_form_data": ad_form_data} if ad_form_data else {}
             try:
                 r = s.post(
@@ -121,34 +135,83 @@ def resolve(page_url: str):
                 r.raise_for_status()
                 js = r.json()
             except Exception as err:
-                log.append(f"[{attempt}/{MAX_ATTEMPTS}] Error: {err}")
+                yield "warn", f"{tag}: gagal ({err}). Lanjut ke percobaan berikutnya"
                 continue
             data = js.get("data") if isinstance(js, dict) and isinstance(js.get("data"), dict) else js
             if not isinstance(data, dict):
-                log.append(f"[{attempt}/{MAX_ATTEMPTS}] Format JSON tidak sesuai")
+                yield "warn", f"{tag}: format JSON tidak sesuai"
                 continue
             if data.get("turn_off_get_link") or data.get("is_exhausted"):
-                log.append(f"[{attempt}/{MAX_ATTEMPTS}] Exhausted: "
-                           f"{data.get('exhausted_message') or data.get('message') or 'Link habis'}")
+                msg = data.get("exhausted_message") or data.get("message") or "Link habis"
+                yield "error", f"{tag}: Exhausted: {msg}"
                 break
             raw = data.get("url") if isinstance(data.get("url"), str) else ""
-            log.append(f"[{attempt}/{MAX_ATTEMPTS}] {raw or '(URL kosong)'}")
             if not raw.strip():
+                yield "warn", f"{tag}: URL kosong"
                 continue
+            yield "info", f"{tag}: {raw}"
             full = urljoin(origin, raw.strip())
             inner = parse_qs(urlparse(full).query).get("url", [None])[0]
             for cand in (full, urljoin(origin, inner) if inner else None):
                 if cand and is_ez4short(cand):
-                    log.append(f"Target ez4short ditemukan: {cand}")
-                    return log, cand
-    return log, None
+                    yield "ok", f"Target ez4short ditemukan: {cand}"
+                    yield "found", cand
+                    return
+        else:
+            yield "warn", f"Selesai {MAX_ATTEMPTS} percobaan, link ez4short tidak ditemukan"
+    yield "end", None
+
+
+def resolve(page_url: str):
+    """Versi non-streaming: return (log_lines, redirect_url|None)."""
+    log, target = [], None
+    for kind, msg in steps(page_url):
+        if kind == "found":
+            target = msg
+        elif kind != "end":
+            log.append(msg)
+    return log, target
+
+
+def _stream_page(url: str, value: str):
+    t0 = time.monotonic()
+    head, tail = PAGE.split("{body}")
+    yield head.format(value=value) + "<!-- " + " " * 1024 + " -->"
+    yield ('<p id="run"><span class="sp"></span> Sedang memproses… jangan tutup halaman ini.</p>'
+           '<pre id="lg">')
+    target = None
+    try:
+        for kind, msg in steps(url):
+            if kind == "found":
+                target = msg
+                continue
+            if kind == "end":
+                break
+            icon = {"ok": "✔", "warn": "⚠", "error": "✖"}.get(kind, "•")
+            yield f"[{time.monotonic() - t0:5.1f}s] {icon} {html.escape(msg)}\n"
+    except Exception as err:  # jangan putuskan stream tanpa pesan
+        yield f"[{time.monotonic() - t0:5.1f}s] ✖ Error tak terduga: {html.escape(str(err))}\n"
+    yield "</pre>"
+    if target:
+        safe = html.escape(target, quote=True)
+        yield (f'<p id="st" class="ok">Ditemukan! Mengalihkan ke <a href="{safe}">{safe}</a>…</p>'
+               f'<script>document.getElementById("run").style.display="none";'
+               f'location.replace({json.dumps(target).replace("</", "<\\/")});</script>'
+               f'<noscript><meta http-equiv="refresh" content="0;url={safe}"></noscript>')
+    else:
+        yield ('<script>document.getElementById("run").style.display="none"</script>')
+        yield (f'<p id="st" class="err">Selesai ({time.monotonic() - t0:.1f} detik): '
+               f'link ez4short tidak ditemukan.</p>')
+    yield "</body></html>"
 
 
 PAGE = """<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>getlink</title>
 <style>body{{font-family:system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem}}
 pre{{background:#111;color:#ddd;padding:1rem;border-radius:8px;overflow:auto;white-space:pre-wrap;word-break:break-all}}
-input[type=text]{{width:75%;padding:.5rem}}</style></head><body>
+input[type=text]{{width:75%;padding:.5rem}}
+.sp{{display:inline-block;width:1em;height:1em;border:2px solid #888;border-top-color:transparent;border-radius:50%;animation:r 1s linear infinite;vertical-align:-2px}}
+@keyframes r{{to{{transform:rotate(360deg)}}}}.ok{{color:#16a34a}}.err{{color:#dc2626}}</style></head><body>
 <h2>getlink</h2>
 <form method="get" action="/"><input type="text" name="url" value="{value}" placeholder="https://vuotlink.im/xxxx">
 <button>Cari</button></form>{body}</body></html>"""
@@ -163,11 +226,18 @@ def index():
     if not allowed(url):
         body = "<p>URL tidak valid atau menuju alamat internal (hanya http/https ke host eksternal, port 80/443).</p>"
         return Response(PAGE.format(value=value, body=body), status=400, mimetype="text/html")
+    if "text/html" in request.headers.get("Accept", ""):
+        # Browser: stream log langsung agar user tahu progresnya.
+        resp = Response(stream_with_context(_stream_page(url, value)), mimetype="text/html")
+        resp.headers["X-Accel-Buffering"] = "no"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    # Klien non-browser (curl, dll): perilaku klasik, 302 jika ketemu.
     try:
         log, target = resolve(url)
     except Exception as err:
-        body = f"<pre>{html.escape(str(err))}</pre>"
-        return Response(PAGE.format(value=value, body=body), status=502, mimetype="text/html")
+        return Response(PAGE.format(value=value, body=f"<pre>{html.escape(str(err))}</pre>"),
+                        status=502, mimetype="text/html")
     if target:
         return redirect(target, code=302)
     lines = "\n".join(html.escape(x) for x in log)
