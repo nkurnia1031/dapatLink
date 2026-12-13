@@ -212,7 +212,7 @@ def browser_healthy() -> bool:
 def steps_combined(page_url: str):
     """Tahap 1 (shortlink -> ez4short) + Tahap 2 (ez4short -> tujuan akhir jika browser service sehat)."""
     ez_url = None
-    for kind, msg in steps_combined(page_url):
+    for kind, msg in steps(page_url):
         if kind == "found":
             ez_url = msg
             break
@@ -244,7 +244,7 @@ def steps_combined(page_url: str):
 def resolve(page_url: str):
     """Versi non-streaming: return (log_lines, redirect_url|None)."""
     log, target = [], None
-    for kind, msg in steps(page_url):
+    for kind, msg in steps_combined(page_url):
         if kind == "found":
             target = msg
         elif kind != "end":
