@@ -100,7 +100,7 @@ HTML = {"Accept": "text/html,application/xhtml+xml"}
 
 def test_stream_shows_progress_and_redirects_via_js(client, monkeypatch):
     monkeypatch.setattr(appmod, "allowed", lambda u: True)
-    monkeypatch.setattr(appmod, "steps", _fake_steps([
+    monkeypatch.setattr(appmod, "steps_all", _fake_steps([
         ("info", "Percobaan 1/10: mengirim permintaan…"), ("warn", "Percobaan 1/10: gagal"),
         ("ok", "Target ez4short ditemukan: https://ez4short.com/abc"),
         ("found", "https://ez4short.com/abc"), ("end", None)]))
@@ -113,7 +113,7 @@ def test_stream_shows_progress_and_redirects_via_js(client, monkeypatch):
 
 def test_stream_not_found_message(client, monkeypatch):
     monkeypatch.setattr(appmod, "allowed", lambda u: True)
-    monkeypatch.setattr(appmod, "steps", _fake_steps([("warn", "<b>x</b>"), ("end", None)]))
+    monkeypatch.setattr(appmod, "steps_all", _fake_steps([("warn", "<b>x</b>"), ("end", None)]))
     body = client.get("/?url=https://vuotlink.im/abc", headers=HTML).get_data(as_text=True)
     assert "tidak ditemukan" in body and "<b>x</b>" not in body and "&lt;b&gt;x&lt;/b&gt;" in body
     assert "location.replace" not in body
@@ -124,13 +124,27 @@ def test_stream_unexpected_error_reported(client, monkeypatch):
         yield "info", "mulai"
         raise RuntimeError("meledak")
     monkeypatch.setattr(appmod, "allowed", lambda u: True)
-    monkeypatch.setattr(appmod, "steps", boom)
+    monkeypatch.setattr(appmod, "steps_all", boom)
     body = client.get("/?url=https://vuotlink.im/abc", headers=HTML).get_data(as_text=True)
     assert "meledak" in body and "tidak ditemukan" in body
 
 
 def test_curl_style_client_gets_302(client, monkeypatch):
     monkeypatch.setattr(appmod, "allowed", lambda u: True)
-    monkeypatch.setattr(appmod, "steps", _fake_steps([("found", "https://ez4short.com/abc"), ("end", None)]))
+    monkeypatch.setattr(appmod, "steps_all", _fake_steps([("found", "https://ez4short.com/abc"), ("end", None)]))
     r = client.get("/?url=https://vuotlink.im/abc", headers={"Accept": "*/*"})
     assert r.status_code == 302 and r.headers["Location"] == "https://ez4short.com/abc"
+
+
+def test_ez4short_direct_uses_browser(client, monkeypatch):
+    monkeypatch.setattr(appmod, "allowed", lambda u: True)
+    monkeypatch.setattr(appmod, "BROWSER_URL", "http://127.0.0.1:8200")
+    monkeypatch.setattr(appmod, "solve_browser", lambda u: iter([
+        ("info", "Membuka di browser"),
+        ("found", "https://tujuan-akhir.example/file"),
+    ]))
+    r = client.get("/?url=https://ez4short.com/zPOs", headers=HTML)
+    body = r.get_data(as_text=True)
+    assert r.status_code == 200
+    assert "Membuka di browser" in body
+    assert 'location.replace("https://tujuan-akhir.example/file")' in body

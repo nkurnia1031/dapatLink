@@ -6,6 +6,7 @@ tetapi jika ditemukan URL dengan host ez4short.com / *.ez4short.com langsung red
 import html
 import ipaddress
 import json
+import os
 import socket
 import time
 from urllib.parse import parse_qs, unquote, urljoin, urlparse, quote
@@ -16,6 +17,8 @@ from flask import Flask, redirect, request, Response, stream_with_context
 
 MAX_ATTEMPTS = 10
 ALLOWED_PORTS = {None, 80, 443}
+BROWSER_URL = os.environ.get("BROWSER_URL", "").rstrip("/")
+BROWSER_TOKEN = os.environ.get("BROWSER_TOKEN", "")
 BLOCKED_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".onion")
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
@@ -162,10 +165,69 @@ def steps(page_url: str):
     yield "end", None
 
 
+
+def solve_browser(ez_url: str):
+    """Panggil browser service (worker5) untuk menyelesaikan tahap 2 (ez4short -> tujuan akhir)."""
+    headers = {"Accept": "application/x-ndjson"}
+    if BROWSER_TOKEN:
+        headers["Authorization"] = f"Bearer {BROWSER_TOKEN}"
+    yield "info", f"Memulai tahap 2 di browser service untuk {ez_url}…"
+    with requests.post(
+        f"{BROWSER_URL}/solve",
+        json={"url": ez_url},
+        headers=headers,
+        stream=True,
+        timeout=360,
+    ) as r:
+        r.raise_for_status()
+        for line in r.iter_lines(decode_unicode=True):
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            kind = ev.get("kind", "info")
+            msg = ev.get("msg")
+            if kind == "end":
+                break
+            yield kind, msg
+
+
+def steps_all(page_url: str):
+    """Tahap 1 (vuotlink/shortlink) + Tahap 2 (ez4short via browser service jika aktif)."""
+    ez_url = page_url if is_ez4short(page_url) else None
+    if not ez_url:
+        for kind, msg in steps_all(page_url):
+            if kind == "found":
+                ez_url = msg
+                break
+            if kind == "end":
+                yield "end", None
+                return
+            yield kind, msg
+    if not ez_url:
+        yield "end", None
+        return
+    if not BROWSER_URL:
+        yield "found", ez_url
+        yield "end", None
+        return
+    try:
+        for kind, msg in solve_browser(ez_url):
+            if kind == "found":
+                yield "found", msg
+                yield "end", None
+                return
+            yield kind, msg
+    except Exception as err:
+        yield "error", f"Gagal menghubungi browser service: {err}"
+    yield "end", None
+
 def resolve(page_url: str):
     """Versi non-streaming: return (log_lines, redirect_url|None)."""
     log, target = [], None
-    for kind, msg in steps(page_url):
+    for kind, msg in steps_all(page_url):
         if kind == "found":
             target = msg
         elif kind != "end":
@@ -181,7 +243,7 @@ def _stream_page(url: str, value: str):
            '<pre id="lg">')
     target = None
     try:
-        for kind, msg in steps(url):
+        for kind, msg in steps_all(url):
             if kind == "found":
                 target = msg
                 continue
