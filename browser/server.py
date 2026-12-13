@@ -67,10 +67,42 @@ async def _solve_async(start_url: str, emit):
 
                 if await page.locator("#finalDestinationControl").count() > 0:
                     emit("ok", "Klik #finalDestinationControl via JS…")
+                    prev_url = page.url
                     await page.evaluate(
                         "() => { const el = document.querySelector('#finalDestinationControl'); if (el) el.click(); }"
                     )
-                    await asyncio.sleep(5)
+                    for _ in range(20):
+                        if page.url != prev_url:
+                            break
+                        await asyncio.sleep(0.5)
+                    emit("info", f"Tahap 4: {page.url}, menunggu tombol .get-link…")
+                    try:
+                        await page.wait_for_selector(".get-link", state="attached", timeout=30000)
+                        await asyncio.sleep(3)
+                        before_pages = len(ctx.pages)
+                        url_before_get = page.url
+                        res = await page.evaluate("""() => {
+                            const el = document.querySelector('.btn.btn-success.btn-lg.get-link') || document.querySelector('.get-link');
+                            if (!el) return null;
+                            const href = el.getAttribute('href') || '';
+                            el.click();
+                            return href;
+                        }""")
+                        emit("ok", f"Klik .get-link via JS (href={res or '-'})…")
+                        for _ in range(20):
+                            if len(ctx.pages) > before_pages:
+                                await asyncio.sleep(2)
+                                emit("found", ctx.pages[-1].url)
+                                return
+                            if page.url != url_before_get:
+                                emit("found", page.url)
+                                return
+                            await asyncio.sleep(0.5)
+                        if res and res.startswith("http"):
+                            emit("found", res)
+                            return
+                    except Exception as exc:
+                        emit("warn", f"Tahap 4 gagal: {exc}")
                     emit("found", page.url)
                     return
 
