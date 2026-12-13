@@ -8,43 +8,21 @@ from playwright.async_api import async_playwright
 
 app = Flask(__name__)
 TOKEN = os.environ.get("BROWSER_TOKEN", "")
-
-
-async def _do_ad_step(ctx, page, selector, emit):
-    loc = page.locator(selector)
-    if await loc.count() == 0 or not await loc.first.is_visible():
-        return False
-    before = len(ctx.pages)
-    await page.evaluate(f"() => {{ const el = document.querySelector({json.dumps(selector)}); if (el) el.click(); }}")
-    emit("info", f"Klik {selector}, menunggu tab iklan…")
-    for _ in range(16):
-        if len(ctx.pages) > before:
-            break
-        await asyncio.sleep(0.5)
-    if len(ctx.pages) > before:
-        ad_page = ctx.pages[-1]
-        await ad_page.bring_to_front()
-        emit("info", "Tab iklan aktif, menunggu 11 detik…")
-        await asyncio.sleep(11)
-        try:
-            await ad_page.close()
-        except Exception:
-            pass
-    else:
-        emit("info", "Menunggu 11 detik…")
-        await asyncio.sleep(11)
-    await page.bring_to_front()
-    await asyncio.sleep(1)
-    return True
+BRAVE_PATH = "/usr/bin/brave-browser"
 
 
 async def _solve_async(start_url: str, emit):
+    launch_opts = {
+        "headless": True,
+        "proxy": {"server": "socks5://127.0.0.1:9050"},
+        "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+    }
+    if os.path.exists(BRAVE_PATH):
+        launch_opts["executable_path"] = BRAVE_PATH
+        emit("info", "Menggunakan Brave Browser (adblocker aktif)…")
+
     async with async_playwright() as p:
-        b = await p.chromium.launch(
-            headless=True,
-            proxy={"server": "socks5://127.0.0.1:9050"},
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
+        b = await p.chromium.launch(**launch_opts)
         try:
             ctx = await b.new_context(viewport={"width": 1280, "height": 800})
             page = await ctx.new_page()
@@ -54,7 +32,7 @@ async def _solve_async(start_url: str, emit):
             for step in range(1, 7):
                 try:
                     await page.wait_for_selector(
-                        ".submitBtn, #stepOne, #finalDestinationControl",
+                        ".submitBtn, #go_d2, #finalDestinationControl",
                         state="attached",
                         timeout=45000,
                     )
@@ -62,7 +40,7 @@ async def _solve_async(start_url: str, emit):
                     emit("warn", f"Tahap {step}: elemen target tidak ditemukan di {page.url}")
                     break
 
-                await asyncio.sleep(2)
+                await asyncio.sleep(1.5)
                 emit("info", f"Tahap {step}: {page.url}")
 
                 if await page.locator("#finalDestinationControl").count() > 0:
@@ -79,59 +57,50 @@ async def _solve_async(start_url: str, emit):
                     try:
                         await page.wait_for_selector(".get-link", state="attached", timeout=30000)
                         await asyncio.sleep(3)
-                        before_pages = len(ctx.pages)
-                        url_before_get = page.url
-                        res = await page.evaluate("""() => {
+                        href = await page.evaluate("""() => {
                             const el = document.querySelector('.btn.btn-success.btn-lg.get-link') || document.querySelector('.get-link');
-                            if (!el) return null;
-                            const href = el.getAttribute('href') || '';
-                            el.click();
-                            return href;
+                            return el ? (el.href || el.getAttribute('href') || '') : '';
                         }""")
-                        emit("ok", f"Klik .get-link via JS (href={res or '-'})…")
+                        if href and href.startswith("http"):
+                            emit("ok", f"Link tujuan ditemukan dari href: {href}")
+                            emit("found", href)
+                            return
+                        emit("ok", "Klik .get-link via JS…")
+                        before_pages = len(ctx.pages)
+                        url_before = page.url
+                        await page.evaluate("""() => {
+                            const el = document.querySelector('.btn.btn-success.btn-lg.get-link') || document.querySelector('.get-link');
+                            if (el) el.click();
+                        }""")
                         for _ in range(20):
                             if len(ctx.pages) > before_pages:
                                 await asyncio.sleep(2)
                                 emit("found", ctx.pages[-1].url)
                                 return
-                            if page.url != url_before_get:
+                            if page.url != url_before:
                                 emit("found", page.url)
                                 return
                             await asyncio.sleep(0.5)
-                        if res and res.startswith("http"):
-                            emit("found", res)
-                            return
                     except Exception as exc:
                         emit("warn", f"Tahap 4 gagal: {exc}")
                     emit("found", page.url)
                     return
 
-                await _do_ad_step(ctx, page, "#stepOne", emit)
-                await _do_ad_step(ctx, page, "#stepTwo", emit)
-
-                # Tutup modal jika ada, lalu klik .submitBtn yang visible atau via JS
-                clicked = False
-                for _ in range(15):
-                    res = await page.evaluate("""() => {
-                        const mx = document.getElementById('t_modal_close_x');
-                        if (mx) mx.click();
-                        const btns = [...document.querySelectorAll('.submitBtn')];
-                        const vis = btns.find(b => getComputedStyle(b).display !== 'none' && !b.disabled);
-                        if (vis) { vis.click(); return vis.id || 'visible'; }
-                        return null;
-                    }""")
-                    if res:
-                        emit("ok", f"Klik .submitBtn ({res}) via JS, menunggu halaman berikutnya…")
-                        clicked = True
+                # Langsung klik #go_d2 (jika ada) atau semua .submitBtn via JS tanpa menunggu iklan
+                prev_url = page.url
+                clicked_id = await page.evaluate("""() => {
+                    const go = document.getElementById('go_d2');
+                    if (go) { go.click(); return 'go_d2'; }
+                    const btns = [...document.querySelectorAll('.submitBtn')];
+                    btns.forEach(b => b.click());
+                    return btns.map(b => b.id || 'submitBtn').join(',') || 'none';
+                }""")
+                emit("ok", f"Klik {clicked_id} via JS, menunggu halaman berikutnya…")
+                for _ in range(24):
+                    if page.url != prev_url:
                         break
-                    await asyncio.sleep(1)
-
-                if not clicked:
-                    emit("warn", "Tombol .submitBtn belum aktif, mencoba klik langsung via JS…")
-                    await page.evaluate(
-                        "() => { const el = document.querySelector('.submitBtn'); if (el) el.click(); }"
-                    )
-                await asyncio.sleep(4)
+                    await asyncio.sleep(0.5)
+                await asyncio.sleep(1.5)
         finally:
             await b.close()
 
