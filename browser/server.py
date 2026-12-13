@@ -1,7 +1,8 @@
 import asyncio
 import json
 import os
-import time
+import queue
+import threading
 from flask import Flask, Response, request
 from playwright.async_api import async_playwright
 
@@ -9,37 +10,29 @@ app = Flask(__name__)
 TOKEN = os.environ.get("BROWSER_TOKEN", "")
 
 
-async def _click_visible(page, selector):
-    loc = page.locator(selector)
-    for i in range(await loc.count()):
-        el = loc.nth(i)
-        if await el.is_visible() and await el.is_enabled():
-            await el.click()
-            return True
-    return False
-
-
 async def _do_ad_step(ctx, page, selector, emit):
-    before = len(ctx.pages)
-    if not await _click_visible(page, selector):
+    loc = page.locator(selector)
+    if await loc.count() == 0 or not await loc.first.is_visible():
         return False
+    before = len(ctx.pages)
+    await page.evaluate(f"() => {{ const el = document.querySelector({json.dumps(selector)}); if (el) el.click(); }}")
     emit("info", f"Klik {selector}, menunggu tab iklan…")
-    for _ in range(15):
+    for _ in range(16):
         if len(ctx.pages) > before:
             break
         await asyncio.sleep(0.5)
     if len(ctx.pages) > before:
         ad_page = ctx.pages[-1]
         await ad_page.bring_to_front()
-        emit("info", "Tab iklan aktif, menunggu 10 detik…")
-        await asyncio.sleep(10)
+        emit("info", "Tab iklan aktif, menunggu 11 detik…")
+        await asyncio.sleep(11)
         try:
             await ad_page.close()
         except Exception:
             pass
     else:
-        emit("info", "Menunggu 10 detik…")
-        await asyncio.sleep(10)
+        emit("info", "Menunggu 11 detik…")
+        await asyncio.sleep(11)
     await page.bring_to_front()
     await asyncio.sleep(1)
     return True
@@ -73,34 +66,39 @@ async def _solve_async(start_url: str, emit):
                 emit("info", f"Tahap {step}: {page.url}")
 
                 if await page.locator("#finalDestinationControl").count() > 0:
-                    emit("info", "Tombol akhir #finalDestinationControl ditemukan, menunggu siap…")
-                    clicked = False
-                    for _ in range(30):
-                        if await _click_visible(page, "#finalDestinationControl"):
-                            clicked = True
-                            break
-                        await asyncio.sleep(1)
-                    if clicked:
-                        emit("ok", "Klik #finalDestinationControl, menunggu redirect akhir…")
-                        await asyncio.sleep(5)
-                        emit("found", page.url)
-                        return
-                    emit("error", "#finalDestinationControl tidak kunjung aktif")
-                    break
+                    emit("ok", "Klik #finalDestinationControl via JS…")
+                    await page.evaluate(
+                        "() => { const el = document.querySelector('#finalDestinationControl'); if (el) el.click(); }"
+                    )
+                    await asyncio.sleep(5)
+                    emit("found", page.url)
+                    return
 
                 await _do_ad_step(ctx, page, "#stepOne", emit)
                 await _do_ad_step(ctx, page, "#stepTwo", emit)
 
+                # Tutup modal jika ada, lalu klik .submitBtn yang visible atau via JS
                 clicked = False
-                for _ in range(25):
-                    if await _click_visible(page, ".submitBtn"):
-                        emit("ok", "Klik .submitBtn, menunggu halaman berikutnya…")
+                for _ in range(15):
+                    res = await page.evaluate("""() => {
+                        const mx = document.getElementById('t_modal_close_x');
+                        if (mx) mx.click();
+                        const btns = [...document.querySelectorAll('.submitBtn')];
+                        const vis = btns.find(b => getComputedStyle(b).display !== 'none' && !b.disabled);
+                        if (vis) { vis.click(); return vis.id || 'visible'; }
+                        return null;
+                    }""")
+                    if res:
+                        emit("ok", f"Klik .submitBtn ({res}) via JS, menunggu halaman berikutnya…")
                         clicked = True
                         break
                     await asyncio.sleep(1)
+
                 if not clicked:
-                    emit("warn", "Tombol .submitBtn tidak muncul setelah menunggu")
-                    break
+                    emit("warn", "Tombol .submitBtn belum aktif, mencoba klik langsung via JS…")
+                    await page.evaluate(
+                        "() => { const el = document.querySelector('.submitBtn'); if (el) el.click(); }"
+                    )
                 await asyncio.sleep(4)
         finally:
             await b.close()
@@ -121,15 +119,6 @@ def solve():
         return {"error": "url required"}, 400
 
     def generate():
-        events = []
-
-        def emit(kind, msg):
-            events.append((kind, msg))
-
-        # Jalankan async solver dan flush per event tidak bisa langsung dari thread lain tanpa queue,
-        # jadi kita pakai queue sederhana atau jalankan sinkron per step.
-        # Untuk kesederhanaan, kita pakai queue.Queue + thread.
-        import queue, threading
         q = queue.Queue()
 
         def q_emit(kind, msg):
