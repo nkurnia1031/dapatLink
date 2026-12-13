@@ -19,6 +19,7 @@ MAX_ATTEMPTS = 10
 ALLOWED_PORTS = {None, 80, 443}
 BROWSER_URL = os.environ.get("BROWSER_URL", "").rstrip("/")
 BROWSER_TOKEN = os.environ.get("BROWSER_TOKEN", "")
+TOR_PROXY = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
 BLOCKED_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".onion")
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
@@ -104,6 +105,8 @@ def steps(page_url: str):
     yield "info", ("Menghubungi situs tujuan lewat Tor. Langkah ini bisa memakan waktu "
                    "10-60 detik, mohon tunggu…")
     with requests.Session() as s:
+        if TOR_PROXY:
+            s.proxies.update({"http": TOR_PROXY, "https": TOR_PROXY})
         s.headers.update(HEADERS)
         s.headers["Referer"] = page_url
         try:
