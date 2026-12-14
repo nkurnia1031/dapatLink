@@ -26,9 +26,12 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 app = Flask(__name__)
 
 
+STAGE2_DOMAINS = ("ez4short.com", "droplink.co")
+
+
 def is_ez4short(url: str) -> bool:
-    host = urlparse(url).hostname or ""
-    return host == "ez4short.com" or host.endswith(".ez4short.com")
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith(f".{d}") for d in STAGE2_DOMAINS)
 
 
 def extract_alias(raw_url: str) -> str:
@@ -211,15 +214,16 @@ def browser_healthy() -> bool:
 
 def steps_combined(page_url: str):
     """Tahap 1 (shortlink -> ez4short) + Tahap 2 (ez4short -> tujuan akhir jika browser service sehat)."""
-    ez_url = None
-    for kind, msg in steps(page_url):
-        if kind == "found":
-            ez_url = msg
-            break
-        if kind == "end":
-            yield "end", None
-            return
-        yield kind, msg
+    ez_url = page_url if is_ez4short(page_url) else None
+    if not ez_url:
+        for kind, msg in steps(page_url):
+            if kind == "found":
+                ez_url = msg
+                break
+            if kind == "end":
+                yield "end", None
+                return
+            yield kind, msg
     if not ez_url:
         yield "end", None
         return

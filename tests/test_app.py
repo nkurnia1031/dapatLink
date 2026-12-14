@@ -11,6 +11,7 @@ def client():
 
 @pytest.mark.parametrize("url", [
     "https://ez4short.com/abc", "http://ez4short.com/", "https://sub.ez4short.com/x",
+    "https://droplink.co/iND2Hj", "http://droplink.co/", "https://sub.droplink.co/x",
 ])
 def test_is_ez4short_true(url):
     assert appmod.is_ez4short(url)
@@ -18,6 +19,7 @@ def test_is_ez4short_true(url):
 
 @pytest.mark.parametrize("url", [
     "https://notez4short.com/x", "https://ez4short.com.evil.io/x", "https://example.com/?u=ez4short.com",
+    "https://notdroplink.co/x", "https://droplink.co.evil.io/x",
 ])
 def test_is_ez4short_false(url):
     assert not appmod.is_ez4short(url)
@@ -163,3 +165,14 @@ def test_combined_skips_stage2_when_unhealthy(monkeypatch):
     monkeypatch.setattr(appmod, "browser_healthy", lambda: False)
     events = list(appmod.steps_combined("https://vuotlink.im/a"))
     assert ("found", "https://ez4short.com/x") in events
+
+
+def test_combined_direct_stage2_url_skips_stage1(monkeypatch):
+    def fail_stage1(_url):
+        raise AssertionError("Stage 1 should be skipped for direct stage 2 URL")
+
+    monkeypatch.setattr(appmod, "steps", fail_stage1)
+    monkeypatch.setattr(appmod, "browser_healthy", lambda: True)
+    monkeypatch.setattr(appmod, "solve_browser", lambda u: iter([("ok", "ok"), ("found", "https://cdn.aaceimg.com/4291.mp4")]))
+    events = list(appmod.steps_combined("https://droplink.co/iND2Hj"))
+    assert ("found", "https://cdn.aaceimg.com/4291.mp4") in events

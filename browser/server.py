@@ -68,7 +68,7 @@ async def _solve_async(start_url: str, emit):
                                 if (!raw || raw === '#' || raw.toLowerCase().startsWith('javascript:')) return '';
                                 return el.href || raw;
                             }""")
-                            if href and href.startswith("http") and "ez4short.com" not in href:
+                            if href and href.startswith("http") and "ez4short.com" not in href and "droplink.co" not in href:
                                 emit("ok", f"Link tujuan ditemukan dari href: {href}")
                                 emit("found", href)
                                 return
